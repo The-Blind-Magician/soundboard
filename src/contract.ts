@@ -38,6 +38,10 @@ type TSharkord = {
       payload: void;
       response: TSoundboard;
     };
+    getWalkUpSongs: {
+      payload: void;
+      response: Record<number, string>;
+    };
     playSound: {
       payload: { soundId: string };
       /** until the caller can play again */
@@ -50,6 +54,10 @@ type TSharkord = {
     };
     deleteSound: {
       payload: { soundId: string };
+      response: void;
+    };
+    assignSoundToUser: {
+      payload: { soundId: string; userId: number };
       response: void;
     };
     deleteAnySound: {

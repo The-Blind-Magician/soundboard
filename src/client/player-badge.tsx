@@ -33,6 +33,7 @@ const removePlayer = (userId: number) => {
   clearTimeout(timers.get(userId));
   timers.delete(userId);
 };
+let mutePlayingHandler: ((userId: number) => void) | undefined;
 
 const emit = () => listeners.forEach((listener) => listener());
 
@@ -74,6 +75,11 @@ const usePlayingSound = (userId: number) =>
 const useIsSoundPlaying = (soundId: string) =>
   useSyncExternalStore(subscribe, () => playerCounts.has(soundId));
 
+const setMutePlayingHandler =
+  (handler: ((userId: number) => void) | undefined) => {
+    mutePlayingHandler = handler;
+  };
+
 const badgeStyle = {
   display: "inline-flex",
   alignItems: "center",
@@ -82,7 +88,6 @@ const badgeStyle = {
   borderRadius: 999,
   background: "var(--primary)",
   color: "var(--primary-foreground)",
-  pointerEvents: "none",
 } as const;
 
 type TPlayerBadgeProps = {
@@ -99,12 +104,19 @@ const PlayerBadge = memo(({ userId, compact }: TPlayerBadgeProps) => {
   const { soundName } = sound;
 
   return (
-    <span
-      title={`Playing ${soundName}`}
+    <button
+      type="button"
+      title={`Mute ${soundName} for me`}
       style={{
         ...badgeStyle,
+        border: 0,
+        cursor: "pointer",
         padding: compact ? 2 : "2px 8px",
         fontSize: 11,
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        mutePlayingHandler?.(userId);
       }}
     >
       <AudioLines size={12} style={{ flexShrink: 0 }} />
@@ -119,7 +131,7 @@ const PlayerBadge = memo(({ userId, compact }: TPlayerBadgeProps) => {
           {soundName}
         </span>
       )}
-    </span>
+    </button>
   );
 });
 
@@ -137,6 +149,7 @@ export {
   VoiceUserCardBadge,
   VoiceUserRowBadge,
   clearPlaying,
+  setMutePlayingHandler,
   setPlaying,
   useIsSoundPlaying,
 };

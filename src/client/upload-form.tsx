@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MAX_NAME_LENGTH, type TSharkord } from "../contract";
 import { toMaxBytes, toMaxDurationMs } from "../helpers";
 import { MAX_CHANNELS } from "../ogg";
@@ -61,148 +61,39 @@ const sliceChannels = (
 
 const WAVEFORM_HEIGHT = 64;
 
+const formatTimeField = (ms: number) => {
+  const seconds = ms / 1000;
+  return seconds.toFixed(2);
+};
+
+const parseTimeField = (value: string) => {
+  const cleaned = value.trim().toLowerCase().replace(/s$/, "");
+  if (!cleaned) return undefined;
+
+  if (cleaned.includes(":")) {
+    const [minutesText, secondsText, extra] = cleaned.split(":");
+    if (extra !== undefined) return undefined;
+
+    const minutes = Number(minutesText);
+    const seconds = Number(secondsText);
+    if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || minutes < 0 || seconds < 0) {
+      return undefined;
+    }
+
+    return Math.round((minutes * 60 + seconds) * 1000);
+  }
+
+  const seconds = Number(cleaned);
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+
+  return Math.round(seconds * 1000);
+};
+
 type TPreviewPlayback = {
   /** on the audio context's clock, which is what the sound plays to */
   startedAt: number;
   fromMs: number;
 };
-
-type TWaveformProps = {
-  buffer: AudioBuffer;
-  durationMs: number;
-  /** the selected part, in ms of the whole clip */
-  range: [number, number];
-  /** the preview playing, to follow with a playhead */
-  playback: TPreviewPlayback | undefined;
-};
-
-const Waveform = memo(
-  ({ buffer, durationMs, range, playback }: TWaveformProps) => {
-    const canvasRef = useRef<HTMLCanvasElement>(null);
-    const playheadRef = useRef<HTMLDivElement>(null);
-    const [width, setWidth] = useState(0);
-
-    useEffect(() => {
-      const canvas = canvasRef.current;
-
-      if (!canvas) return;
-
-      const observer = new ResizeObserver(([entry]) =>
-        setWidth(Math.round(entry?.contentRect.width ?? 0)),
-      );
-
-      observer.observe(canvas);
-
-      return () => observer.disconnect();
-    }, []);
-
-    // sharp on high density screens: one column per device pixel
-    const pixelRatio = window.devicePixelRatio || 1;
-    const columnCount = Math.round(width * pixelRatio);
-
-    // the whole file is read once per width, not once per drag of the trim
-    const columns = useMemo(
-      () =>
-        columnCount > 0
-          ? getWaveformColumns(
-              sliceChannels(buffer, 0, durationMs),
-              columnCount,
-            )
-          : undefined,
-      [buffer, durationMs, columnCount],
-    );
-
-    useEffect(() => {
-      const canvas = canvasRef.current;
-      const context = canvas?.getContext("2d");
-
-      if (!canvas || !context || !columns) return;
-
-      const height = WAVEFORM_HEIGHT * pixelRatio;
-      const middle = height / 2;
-      const style = getComputedStyle(canvas);
-      const selected = style.getPropertyValue("--primary").trim();
-      const unselected = style.getPropertyValue("--muted-foreground").trim();
-      const from = (range[0] / durationMs) * columnCount;
-      const to = (range[1] / durationMs) * columnCount;
-
-      canvas.width = columnCount;
-      canvas.height = height;
-
-      // one pass per colour, so the style is set twice, not per column
-      const drawColumns = (
-        fromColumn: number,
-        toColumn: number,
-        color: string,
-        alpha: number,
-      ) => {
-        context.globalAlpha = alpha;
-        context.fillStyle = color;
-
-        for (let x = Math.max(0, fromColumn); x < toColumn; x++) {
-          const top = middle - columns.max[x]! * middle;
-          const bottom = middle - columns.min[x]! * middle;
-
-          // never thinner than a line, so silence still shows where it is
-          context.fillRect(x, top, 1, Math.max(pixelRatio, bottom - top));
-        }
-      };
-
-      drawColumns(0, Math.ceil(from), unselected, 0.35);
-      drawColumns(Math.floor(to) + 1, columnCount, unselected, 0.35);
-      drawColumns(Math.ceil(from), Math.floor(to) + 1, selected, 1);
-    }, [columns, columnCount, range, durationMs, pixelRatio]);
-
-    // moved every frame without rendering: React would be far too slow here
-    useEffect(() => {
-      const playhead = playheadRef.current;
-
-      if (!playhead || !playback) return;
-
-      const audioContext = getAudioContext();
-      let frame = 0;
-
-      // a transform, not `left`: moved by the compositor, with no layout
-      const move = () => {
-        const ms =
-          playback.fromMs +
-          (audioContext.currentTime - playback.startedAt) * 1000;
-
-        playhead.style.transform = `translateX(${(Math.min(ms, durationMs) / durationMs) * width}px)`;
-        frame = requestAnimationFrame(move);
-      };
-
-      move();
-
-      return () => cancelAnimationFrame(frame);
-    }, [playback, durationMs, width]);
-
-    return (
-      <div style={{ position: "relative", height: WAVEFORM_HEIGHT }}>
-        <canvas
-          ref={canvasRef}
-          style={{ display: "block", width: "100%", height: "100%" }}
-        />
-        {playback && (
-          <div
-            ref={playheadRef}
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: -1,
-              width: 2,
-              willChange: "transform",
-              borderRadius: 1,
-              background: "var(--foreground)",
-              pointerEvents: "none",
-            }}
-          />
-        )}
-      </div>
-    );
-  },
-);
 
 type TDraft = {
   /** the file input's order, unique within one pick */
@@ -213,6 +104,71 @@ type TDraft = {
   name: string;
   categoryId: string | undefined;
 };
+
+type TWaveformProps = {
+  peaks: number[];
+  /** the selected part, as fractions of the whole clip */
+  from: number;
+  to: number;
+  /** current playback position as a fraction of the whole clip */
+  playhead?: number;
+};
+
+const Waveform = memo(({ peaks, from, to, playhead }: TWaveformProps) => {
+  const marker =
+    playhead === undefined ? undefined : Math.max(0, Math.min(1, playhead));
+  const clipId = useId().replace(/:/g, "_");
+  const barCount = peaks.length;
+  const playedTo =
+    marker === undefined ? from : Math.min(to, Math.max(from, marker));
+
+  if (!barCount) return null;
+
+  return (
+    <svg
+      viewBox={`0 0 ${barCount} 56`}
+      preserveAspectRatio="none"
+      style={{ display: "block", width: "100%", height: 56 }}
+    >
+      <defs>
+        <clipPath id={clipId}>
+          {peaks.map((peak, bar) => {
+            const barHeight = Math.max(4, peak * 56);
+            const barY = (56 - barHeight) / 2;
+
+            return (
+              <rect
+                key={bar}
+                x={bar}
+                y={barY}
+                width={0.75}
+                height={barHeight}
+              />
+            );
+          })}
+        </clipPath>
+      </defs>
+
+      <g clipPath={`url(#${clipId})`}>
+        <rect x={0} y={0} width={barCount} height={56} fill="var(--muted)" />
+        <rect
+          x={from * barCount}
+          y={0}
+          width={(to - from) * barCount}
+          height={56}
+          fill="var(--primary)"
+        />
+        <rect
+          x={from * barCount}
+          y={0}
+          width={(playedTo - from) * barCount}
+          height={56}
+          fill="#3584fc"
+        />
+      </g>
+    </svg>
+  );
+});
 
 const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
   const { categories } = useSoundboard();
@@ -229,20 +185,85 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
   // share one, and it is kept after an upload too
   const [lastCategoryId, setLastCategoryId] = useState<string>();
   const [isUploading, setIsUploading] = useState(false);
-  const [preview, setPreview] = useState<TPreviewPlayback>();
-  // a new key clears the file input once everything is uploaded
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [previewProgressMs, setPreviewProgressMs] = useState<number>();
+  const [startText, setStartText] = useState("0");
+  const [endText, setEndText] = useState("0");
+  const [isEditingStart, setIsEditingStart] = useState(false);
+  const [isEditingEnd, setIsEditingEnd] = useState(false);
+  // a new key clears the file input after an upload
   const [fileInputKey, setFileInputKey] = useState(0);
   const previewRef = useRef<AudioBufferSourceNode>(undefined);
+  const previewAnimationRef = useRef<number>(undefined);
+  const previewStartedAtRef = useRef(0);
 
   // an upload removes its draft, so the step can point one past the end
   const currentIndex = Math.min(step, drafts.length - 1);
   const current = drafts[currentIndex];
+  const range: [number, number] = current?.range ?? [0, 0];
+  const durationMs = current?.durationMs ?? 0;
+
+  const peaks = useMemo(() => {
+    if (!current) return [];
+
+    const columnCount = 160;
+    const columns = getWaveformColumns(
+      sliceChannels(current.buffer, 0, current.durationMs),
+      columnCount,
+    );
+
+    return Array.from({ length: columnCount }, (_, column) =>
+      Math.max(
+        Math.abs(columns.min[column] ?? 0),
+        Math.abs(columns.max[column] ?? 0),
+      ),
+    );
+  }, [current]);
+
+  useEffect(() => {
+    if (!isEditingStart) setStartText(formatTimeField(range[0]));
+  }, [isEditingStart, range]);
+
+  useEffect(() => {
+    if (!isEditingEnd) setEndText(formatTimeField(range[1]));
+  }, [isEditingEnd, range]);
 
   const stopPreview = useCallback(() => {
     previewRef.current?.stop();
     previewRef.current = undefined;
-    setPreview(undefined);
+    if (previewAnimationRef.current !== undefined) {
+      cancelAnimationFrame(previewAnimationRef.current);
+      previewAnimationRef.current = undefined;
+    }
+    setPreviewProgressMs(undefined);
+    setIsPreviewing(false);
   }, []);
+
+  const startPreviewProgress = useCallback((previewDurationMs: number) => {
+    previewStartedAtRef.current = getAudioContext().currentTime;
+    setPreviewProgressMs(0);
+
+    const tick = () => {
+      const elapsedMs =
+        (getAudioContext().currentTime - previewStartedAtRef.current) * 1000;
+      const progressMs = Math.min(previewDurationMs, Math.max(0, elapsedMs));
+
+      setPreviewProgressMs(progressMs);
+
+      if (progressMs < previewDurationMs && previewRef.current) {
+        previewAnimationRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    previewAnimationRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  const previewPlayhead =
+    !isPreviewing || previewProgressMs === undefined || !durationMs
+      ? undefined
+      : (range[0] + previewProgressMs) / durationMs;
+  const startInputWidthCh = Math.max(4, startText.length);
+  const endInputWidthCh = Math.max(4, endText.length);
 
   const updateCurrent = (changes: Partial<TDraft>) =>
     setDrafts((list) =>
@@ -322,6 +343,32 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
     });
   };
 
+  const commitStartText = () => {
+    const parsed = parseTimeField(startText);
+
+    if (parsed === undefined) {
+      setStartText(formatTimeField(range[0]));
+      return;
+    }
+
+    const start = Math.max(0, Math.min(parsed, range[1], durationMs));
+
+    onRangeChange([start, range[1]]);
+  };
+
+  const commitEndText = () => {
+    const parsed = parseTimeField(endText);
+
+    if (parsed === undefined) {
+      setEndText(formatTimeField(range[1]));
+      return;
+    }
+
+    const end = Math.max(range[0], Math.min(parsed, durationMs));
+
+    onRangeChange([range[0], end]);
+  };
+
   // the same for the preview and the upload, so what you hear is what is kept
   const getGain = (channels: Float32Array[]) =>
     normalizeLoudness ? getNormalizationGain(channels) : 1;
@@ -346,10 +393,8 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
     };
 
     previewRef.current = source;
-    setPreview({
-      startedAt: getAudioContext().currentTime,
-      fromMs: range[0],
-    });
+    startPreviewProgress(range[1] - range[0]);
+    setIsPreviewing(true);
   };
 
   /** Encodes and uploads one draft, or throws why the server refused it. */
@@ -470,10 +515,10 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
             label={`Trim · ${formatDuration(current.range[1] - current.range[0])} of at most ${formatDuration(maxMs)}`}
           >
             <Waveform
-              buffer={current.buffer}
-              durationMs={current.durationMs}
-              range={current.range}
-              playback={preview}
+              peaks={peaks}
+              from={range[0] / durationMs}
+              to={range[1] / durationMs}
+              playhead={previewPlayhead}
             />
             <Slider
               // a fresh slider per file, not one sliding between them
@@ -485,10 +530,61 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
               value={current.range}
               onValueChange={onRangeChange}
             />
-            <MutedText>
-              {formatDuration(current.range[0])} to{" "}
-              {formatDuration(current.range[1])}
-            </MutedText>
+            <Row
+              gap={6}
+              style={{
+                alignItems: "center",
+                flexWrap: "nowrap",
+                alignSelf: "flex-start",
+                width: "fit-content",
+              }}
+            >
+              <Input
+                value={startText}
+                inputMode="decimal"
+                aria-label="Trim start time in seconds"
+                style={{
+                  width: `${startInputWidthCh}ch`,
+                  height: 24,
+                  padding: "0 6px",
+                  boxSizing: "content-box",
+                  minWidth: 0,
+                  flex: "0 0 auto",
+                  textAlign: "center",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+                onFocus={() => setIsEditingStart(true)}
+                onChange={(event) => setStartText(event.target.value)}
+                onBlur={() => {
+                  commitStartText();
+                  setIsEditingStart(false);
+                }}
+                onEnter={() => commitStartText()}
+              />
+              <MutedText>to</MutedText>
+              <Input
+                value={endText}
+                inputMode="decimal"
+                aria-label="Trim end time in seconds"
+                style={{
+                  width: `${endInputWidthCh}ch`,
+                  height: 24,
+                  padding: "0 6px",
+                  boxSizing: "content-box",
+                  minWidth: 0,
+                  flex: "0 0 auto",
+                  textAlign: "center",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+                onFocus={() => setIsEditingEnd(true)}
+                onChange={(event) => setEndText(event.target.value)}
+                onBlur={() => {
+                  commitEndText();
+                  setIsEditingEnd(false);
+                }}
+                onEnter={() => commitEndText()}
+              />
+            </Row>
           </Group>
 
           <Row style={{ alignItems: "end" }}>
@@ -515,7 +611,7 @@ const UploadForm = memo(({ onUploaded }: { onUploaded?: () => void }) => {
 
           <Row style={{ flexWrap: "wrap" }}>
             <Button variant="secondary" onClick={togglePreview}>
-              {preview ? <Pause /> : <Play />}
+              {isPreviewing ? <Pause /> : <Play />}
               Preview
             </Button>
             {drafts.length > 1 && (

@@ -1,9 +1,9 @@
 {
   "id": "soundboard",
   "name": "Soundboard",
-  "author": "Diogo Martino",
-  "description": "Play short sounds for everyone in your voice channel.",
-  "homepage": "https://github.com/Sharkord/soundboard",
+  "author": "Christian Holcombe",
+  "description": "Play short sounds for everyone in your voice channel. Forked from diogomartino's soundboard plugin.",
+  "homepage": "https://github.com/The-Blind-Magician/soundboard",
   "logo": "https://i.imgur.com/ZMReNVa.png",
   "sdkVersion": 3,
   "version": "0.0.6"

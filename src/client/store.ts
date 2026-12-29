@@ -2,6 +2,7 @@ import {
   createCallAction,
   usePermission,
   usePush,
+  useStoreSelector,
   useToast,
   useUserData,
   useVoiceDevices,
@@ -9,6 +10,7 @@ import {
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -173,6 +175,7 @@ const useSoundboard = () => {
  * A function that never changes but always runs the latest `callback`: for
  * handlers passed to memoized children, which then skip renders.
  */
+
 const useStableCallback = <TArgs extends unknown[], TResult>(
   callback: (...args: TArgs) => TResult,
 ) => {
@@ -198,6 +201,18 @@ const usePlaybackOptions = () => {
   return { volume: muted ? 0 : volume, deviceId };
 };
 
+const useUserName = (userId: number) => {
+  return useStoreSelector(
+    (state) => state.users.find((user) => user.id === userId)?.name,
+  );
+};
+
+const useUserIds = () => {
+  const users = useStoreSelector((state) => state.users);
+
+  return useMemo(() => users.map((user) => user.id), [users]);
+};
+
 export {
   DEFAULT_VOLUME,
   PLUGIN_ID,
@@ -209,4 +224,6 @@ export {
   useSoundboard,
   useStableCallback,
   useToastError,
+  useUserName,
+  useUserIds,
 };

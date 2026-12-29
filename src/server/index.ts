@@ -19,6 +19,12 @@ import {
   toMaxDurationMs,
 } from "../helpers";
 import { getOggOpusDurationMs } from "../ogg";
+import {
+  getWalkUpSongsPath,
+  loadWalkUpSongs,
+  setWalkUpSongForUser,
+} from "./walk-up";
+import { sleep } from "bun";
 
 // a shortcode, not the 🔊 character: the client draws a reaction by looking
 // its name up, and a raw character finds nothing and renders broken
@@ -131,6 +137,14 @@ const onLoad = async (ctx: PluginContext<TSharkord>) => {
         { value: "off", label: "Don't show" },
       ],
     },
+    {
+      key: "walkUpSongEnabled",
+      name: "Enable/Disable your personal Walk-Up Song",
+      description:
+        "If this is disabled, joining a channel will not cause your Walk-Up Song to play. You can still play sounds manually.",
+      type: "boolean",
+      defaultValue: true,
+    }
   ] as const);
 
   const soundsDir = path.join(ctx.dataPath, "sounds");
@@ -139,6 +153,7 @@ const onLoad = async (ctx: PluginContext<TSharkord>) => {
   const categoriesPath = path.join(ctx.dataPath, "categories.json");
   // apart from sounds.json, so a play does not make every client refetch
   const playCountsPath = path.join(ctx.dataPath, "play-counts.json");
+  const walkUpSongsPath = getWalkUpSongsPath(ctx.dataPath);
 
   await fs.mkdir(soundsDir, { recursive: true });
 
@@ -308,6 +323,62 @@ const onLoad = async (ctx: PluginContext<TSharkord>) => {
     },
   ]);
 
+  const playWalkupOnJoin = async (
+    channelId: number,
+    userId: number,
+    soundId: string,
+    soundName: string,
+  ) => {
+    if (!settings.get("walkUpSongEnabled")) return;
+    const now = Date.now();
+
+    if (now < (cooldownUntil.get(userId) ?? 0)) {
+      return;
+    }
+
+    const sound = getSound(soundId);
+    const cooldownMs = Math.max(
+      getLimit("cooldownSeconds") * 1000,
+      sound.durationMs,
+    );
+
+    cooldownUntil.set(userId, now + cooldownMs);
+
+    const indicator = settings.get("playerIndicator");
+    const showReaction = indicator === "reaction" || indicator === "both";
+
+    await sleep(500).then( async () => {
+      ctx.push.toVoiceChannel(channelId, {
+        type: "play",
+        soundId,
+        userId,
+        soundName: sound.name,
+        durationMs: sound.durationMs,
+        showBadge: indicator === "badge" || indicator === "both",
+      });
+
+      if (showReaction) {
+        await ctx.voice
+          .react(channelId, userId, PLAYER_REACTION_EMOJI)
+          .catch((error) =>
+            ctx.logger.error("Could not show who played a sound", error),
+          );
+      }
+    })
+  };
+
+  ctx.events.on("user:joined_voice", async ({ userId, channelId }) => {
+    const soundId = (await loadWalkUpSongs(walkUpSongsPath))[userId];
+
+    if (!soundId) return;
+
+    const sound = sounds.find((entry) => entry.id === soundId);
+
+    if (!sound) return;
+
+    await playWalkupOnJoin(channelId, userId, sound.id, sound.name);
+  });
+
   ctx.ui.enable();
 
   ctx.http.post(
@@ -404,6 +475,11 @@ const onLoad = async (ctx: PluginContext<TSharkord>) => {
   });
 
   ctx.actions.register({
+    name: "getWalkUpSongs",
+    executes: async () => loadWalkUpSongs(walkUpSongsPath),
+  });
+
+  ctx.actions.register({
     name: "playSound",
     executes: async (invoker, { soundId }) => {
       const channelId = invoker.currentVoiceChannelId;
@@ -468,6 +544,19 @@ const onLoad = async (ctx: PluginContext<TSharkord>) => {
     description: "Deletes a sound the caller uploaded.",
     executes: async (invoker, { soundId }) =>
       removeSound(getOwnSound(invoker.userId, soundId)),
+  });
+
+  ctx.actions.register({
+    name: "assignSoundToUser",
+    description: "Assigns a sound to a user.",
+    requires: Permission.MANAGE_PLUGINS,
+    executes: async (invoker, { soundId, userId }) => {
+      const sound = getSound(soundId);
+
+      await setWalkUpSongForUser(walkUpSongsPath, userId, sound.id);
+      ctx.push.toAll({ type: "changed" });
+      ctx.logger.log(`User ${userId} walk-up song set to "${sound.name}"`);
+    },
   });
 
   ctx.actions.register({
